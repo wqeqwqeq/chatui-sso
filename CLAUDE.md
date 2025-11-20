@@ -4,17 +4,23 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-A Streamlit-based chat UI (ChatGPT-like interface) called "DAPE OpsAgent Manager" that supports persistent chat history, multiple models, and Azure Easy Auth integration for SSO.
+A Flask-based chat UI (ChatGPT-like interface) called "DAPE OpsAgent Manager" that supports persistent chat history, multiple models, PostgreSQL/Redis storage, and Azure Easy Auth integration for SSO.
 
 ## Development Commands
 
 ### Running the Application
 
+Development server (Flask debug mode):
 ```bash
-streamlit run app.py
+python flask_app.py
 ```
 
-The app runs on `http://localhost:8501` by default.
+Production server (using Gunicorn):
+```bash
+gunicorn -w 4 -b 0.0.0.0:8000 flask_app:app
+```
+
+The app runs on `http://localhost:8000` by default.
 
 ### Environment Setup
 
@@ -25,7 +31,7 @@ Using uv (recommended):
 uv sync
 ```
 
-Or using pip:
+Using pip:
 ```bash
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
@@ -33,79 +39,126 @@ uv pip compile pyproject.toml -o requirements.txt
 pip install -r requirements.txt
 ```
 
-### Deployment to Azure
+### Container Operations
 
-Deploy to Azure Web App (Linux with Python 3.12):
-
+Build container image:
 ```bash
 cd deployment
-./deploy_script.sh <app-name> <resource-group>
-# Default app-name: stanley-dev-ui-app
+./build_container.sh build
 ```
 
-The deployment script automatically generates `requirements.txt` from `pyproject.toml` using `uv pip compile`, then creates a ZIP bundle with app.py, chat_history_manager.py, and requirements.txt.
-
-### Infrastructure Deployment
-
-Deploy Azure infrastructure using Bicep:
-
+Build and push to ACR:
 ```bash
-# Deploy resource group first
-az deployment sub create --location <location> --template-file deployment/rg.bicep
+./build_container.sh all
+```
 
-# Deploy main infrastructure
-az deployment group create --resource-group <rg-name> --template-file deployment/simplified.bicep
+Test container locally:
+```bash
+docker run -p 8000:8000 stanley-dev-ui-app:latest
+```
+
+### Deployment to Azure
+
+Deploy resource group:
+```bash
+cd deployment
+./deploy_infra.sh rg
+```
+
+Deploy infrastructure (VNet, App Service, PostgreSQL, Redis, ACR, Key Vault):
+```bash
+./deploy_infra.sh app
+```
+
+Preview infrastructure changes (dry run):
+```bash
+./deploy_infra.sh app --what-if
+```
+
+Initialize PostgreSQL database:
+```bash
+./deploy_script.sh db
+```
+
+Deploy application container:
+```bash
+./deploy_script.sh app
+```
+
+Full deployment (database + app):
+```bash
+./deploy_script.sh all
 ```
 
 ## Architecture
 
 ### Application Structure
 
-The application follows a functional Streamlit architecture with clear separation of concerns:
+The application follows a REST API architecture with a clear separation between frontend and backend:
 
-- **app.py**: Main application entry point with UI orchestration
-  - State management via `st.session_state`
-  - Functional UI components (sidebar, chat transcript, input handling)
+- **flask_app.py**: Flask REST API server
+  - API endpoints for conversations, messages, and user info
   - Model selection and chat management
-  - SSO integration via Azure Easy Auth headers
+  - SSO integration via Azure Easy Auth headers (`X-MS-CLIENT-PRINCIPAL-NAME`, `X-MS-CLIENT-PRINCIPAL-ID`)
+  - LLM integration stub (`call_llm_stub` at flask_app.py:133)
 
-- **chat_history_manager.py**: Persistence layer for chat conversations
-  - Currently implements local JSON file storage (`.chat_history/` directory)
-  - Each conversation stored as `{conversation_id}.json`
-  - Designed for future SQL backend support (mode parameter)
+- **chat_history_manager.py**: Multi-backend persistence layer
+  - Supports three storage modes: local JSON, PostgreSQL, Redis (write-through cache)
+  - `PostgreSQLBackend`: Two-table schema (conversations + messages)
+  - `RedisBackend`: Write-through caching with configurable TTL
+  - `LocalBackend`: JSON file storage in `.chat_history/` directory
+  - User-scoped conversation storage (user_id parameter)
+
+- **static/**: Frontend files
+  - `index.html`: Main chat UI page
+  - `script.js`: Frontend logic (REST API client, state management)
+  - `styles.css`: UI styling
 
 ### Key Concepts
 
-#### Session State Management
+#### Storage Modes
 
-The app maintains these key session state variables:
-- `conversations`: Dict of all loaded conversations (in-memory cache)
-- `current_id`: Active conversation ID
-- `selected_model`: Currently selected model
-- `user_info`: SSO user information from Azure Easy Auth headers
-- `show_menu`: Chat menu visibility state
-- `renaming_chat`: Chat being renamed
+The `CHAT_HISTORY_MODE` environment variable controls the storage backend:
+
+| Mode | Backend | User Auth | Use Case |
+|------|---------|-----------|----------|
+| `local` | JSON files | Local fallback | Local development without database |
+| `local_psql` | PostgreSQL | Test credentials from env | Local development with Azure PostgreSQL |
+| `postgres` | PostgreSQL | SSO headers | Production PostgreSQL-only |
+| `local_redis` | PostgreSQL + Redis | Test credentials from env | Local development with write-through cache |
+| `redis` | PostgreSQL + Redis | SSO headers | Production with write-through cache |
+
+**Write-through caching**: In `redis` and `local_redis` modes, all write operations save to both PostgreSQL (primary) and Redis (cache) simultaneously. Reads prefer Redis cache with automatic fallback to PostgreSQL.
+
+#### Session State and User Authentication
+
+- In `local_psql` and `local_redis` modes, user credentials come from environment variables (`LOCAL_TEST_CLIENT_ID`, `LOCAL_TEST_USERNAME`)
+- In `postgres` and `redis` modes, user info is extracted from Azure Easy Auth headers
+- In `local` mode, uses a fallback local user ID
+
+User info is retrieved via `get_user_info()` (flask_app.py:83) on every API request.
 
 #### Chat History Persistence
 
-- Conversations auto-save on every message exchange
-- Atomic writes via temp file + rename pattern for safety
-- Each conversation includes: title, model, messages list, created_at, last_modified timestamps
-- Empty chats are reused to avoid clutter (welcome screen shows when no messages)
+Conversations have the following schema:
+- `conversation_id`: 8-character UUID
+- `user_id`: Owner of the conversation
+- `title`: Auto-generated from first message or manually set
+- `model`: Selected LLM model
+- `messages`: List of role/content/time objects
+- `created_at`, `last_modified`: ISO 8601 timestamps
 
-#### SSO Authentication
+PostgreSQL schema uses two tables:
+- `conversations`: Stores metadata (id, user_id, title, model, timestamps)
+- `messages`: Stores individual messages (conversation_id, sequence_number, role, content, timestamp)
 
-The app extracts user info from Azure Easy Auth headers:
-- `X-MS-CLIENT-PRINCIPAL-NAME`: User's email/display name
-- `X-MS-CLIENT-PRINCIPAL-ID`: Unique user identifier
-
-In local mode (no SSO headers), displays "Local Mode" instead of username.
+Conversations auto-save on every message exchange and title updates.
 
 #### Model Integration
 
-Currently uses a stub LLM (`call_llm_stub` in app.py:116) that echoes user input. This should be replaced with actual model API calls (e.g., Azure OpenAI, OpenAI API, local LLM endpoint).
+Currently uses a stub LLM (`call_llm_stub` in flask_app.py:133) that echoes user input. Replace this with actual model API calls (e.g., Azure OpenAI, OpenAI API, local LLM endpoint).
 
-Available models configured in `models_list()` (app.py:105):
+Available models configured in `models_list()` (flask_app.py:144):
 - gpt-4o-mini (default)
 - gpt-4o
 - gpt-4.1
@@ -115,12 +168,30 @@ Available models configured in `models_list()` (app.py:105):
 ### Azure Infrastructure
 
 The Bicep template (`deployment/simplified.bicep`) provisions:
-- App Service Plan (Linux, configurable SKU, default B1)
-- App Service (Python 3.12 runtime)
-- User-assigned Managed Identity
-- Application Insights + Log Analytics Workspace
-- Key Vault
-- Azure AD authentication (Easy Auth) - disabled in sandbox/test environments (when resource prefix contains 'sbx')
+- **Virtual Network**: Isolated network with delegated subnet for App Service
+- **NAT Gateway**: Static outbound public IP for consistent IP whitelisting
+- **App Service Plan**: Linux, configurable SKU (default B1)
+- **App Service**: Python 3.12 runtime, VNet-integrated, pulls from ACR
+- **PostgreSQL Flexible Server**: Network-isolated, only accepts connections from NAT Gateway IP
+- **Redis Cache**: Write-through cache layer (configurable SKU)
+- **Azure Container Registry (ACR)**: Private Docker registry for app images
+- **User-assigned Managed Identity**: ACR authentication, service-to-service auth
+- **Application Insights + Log Analytics Workspace**: Monitoring and logging
+- **Key Vault**: Secure secret storage
+- **Azure AD authentication (Easy Auth)**: Disabled in sandbox environments (resource prefix contains 'sbx')
+
+#### Network Architecture
+
+The app uses **VNet Integration with NAT Gateway** for network isolation:
+
+1. App Service integrates into a delegated subnet (`appServiceSubnet`)
+2. NAT Gateway provides a static public IP for all outbound traffic
+3. PostgreSQL firewall only allows connections from NAT Gateway IP (no public access)
+4. All App Service outbound traffic routes through VNet/NAT Gateway (`vnetRouteAllEnabled`)
+
+Configuration (set in `.env`):
+- `VNET_ADDRESS_SPACE`: VNet CIDR (default: `10.0.0.0/16`)
+- `SUBNET_ADDRESS_PREFIX`: Subnet CIDR (default: `10.0.1.0/26`)
 
 Authentication is controlled by the `isSbx` variable which checks if the resource prefix contains 'sbx'.
 
@@ -128,7 +199,7 @@ Authentication is controlled by the `isSbx` variable which checks if the resourc
 
 ### Modifying the LLM Backend
 
-Replace `call_llm_stub()` in app.py with actual API calls. The function receives:
+Replace `call_llm_stub()` in flask_app.py:133 with actual API calls. The function receives:
 - `model`: Selected model name
 - `messages`: List of message dicts with "role" and "content" fields (OpenAI-compatible format)
 
@@ -136,25 +207,88 @@ Return the assistant's response as a string.
 
 ### Adding New Models
 
-Edit `models_list()` in app.py:105 to add/remove model options in the dropdown.
+Edit `models_list()` in flask_app.py:144 to add/remove model options in the dropdown.
 
 ### Chat History Storage Mode
 
-`ChatHistoryManager` is initialized with `mode="local"`. To implement SQL storage:
-1. Extend `ChatHistoryManager.__init__()` to handle `mode="sql"`
-2. Implement SQL versions of `list_conversations()`, `get_conversation()`, `save_conversation()`, `delete_conversation()`
+Set `CHAT_HISTORY_MODE` in `.env` to configure storage backend. The `ChatHistoryManager` class automatically initializes the appropriate backend based on this variable.
 
-### Deployment Configuration
+For local testing with Azure PostgreSQL:
+```bash
+CHAT_HISTORY_MODE=local_psql
+POSTGRES_HOST=your-prefix-postgres.postgres.database.azure.com
+```
 
-The deploy script sets these critical Azure Web App settings:
-- `SCM_DO_BUILD_DURING_DEPLOYMENT=true`: Enables build during deployment
-- Startup command: `python -m streamlit run app.py --server.port 8000 --server.address 0.0.0.0`
-- Note: Port 8000 is used instead of Streamlit's default 8501 to match Azure Web App expectations
+For production with write-through Redis cache:
+```bash
+CHAT_HISTORY_MODE=redis
+POSTGRES_HOST=your-prefix-postgres.postgres.database.azure.com
+REDIS_HOST=your-prefix-redis.redis.cache.windows.net
+```
+
+### Container Deployment
+
+The application runs in a Docker container on Azure App Service. The Dockerfile:
+- Uses Python 3.12 slim base image
+- Installs dependencies from `pyproject.toml`
+- Runs Gunicorn on port 8000 (not Flask's default 5000)
+- Binds to `0.0.0.0:8000` to match Azure Web App expectations
+
+Startup command configured in App Service:
+```bash
+gunicorn -w 4 -b 0.0.0.0:8000 flask_app:app
+```
+
+### Database Initialization
+
+The `deployment/init.sql` script creates the PostgreSQL schema:
+- Creates `conversations` table (conversation metadata)
+- Creates `messages` table (individual messages with sequence numbers)
+- Sets up proper indexes and constraints
+
+Run via `./deploy_script.sh db`, which:
+1. Adds your client IP to PostgreSQL firewall (persistent rule)
+2. Connects via `psql` and runs `init.sql`
+3. Leaves your IP whitelisted for future access
 
 ### Bicep Parameters
 
 Key parameters in `simplified.bicep`:
 - `resourcePrefix`: Prefix for all resource names (default: 'stanley-dev-ui')
 - `skuName`: App Service Plan SKU (default: 'b1')
+- `postgresSku`: PostgreSQL SKU (default: 'Standard_B1ms')
+- `redisSkuName`: Redis SKU (default: 'Basic')
+- `vnetAddressSpace`: VNet CIDR (required, set in `.env`)
+- `subnetAddressPrefix`: Subnet CIDR (required, set in `.env`)
 - `tokenProviderAppId`: Azure AD App Registration client ID for Easy Auth
+- `postgresAdminPassword`: Secure parameter for PostgreSQL admin password
 - `location`: Defaults to resource group location
+
+### Environment Variables
+
+The application reads configuration from `.env` file. Key variables:
+
+**Storage Configuration:**
+- `CHAT_HISTORY_MODE`: Storage backend (local, local_psql, postgres, local_redis, redis)
+- `CONVERSATION_HISTORY_DAYS`: Days to retain conversations (default: 7)
+
+**PostgreSQL Configuration:**
+- `POSTGRES_HOST`: PostgreSQL hostname
+- `POSTGRES_PORT`: PostgreSQL port (default: 5432)
+- `POSTGRES_ADMIN_LOGIN`: Admin username
+- `POSTGRES_ADMIN_PASSWORD`: Admin password
+- `POSTGRES_DATABASE`: Database name (default: chat_history)
+- `POSTGRES_SSLMODE`: SSL mode (default: require)
+
+**Redis Configuration:**
+- `REDIS_HOST`: Redis hostname
+- `REDIS_PORT`: Redis port (default: 6380)
+- `REDIS_PASSWORD`: Redis access key
+- `REDIS_SSL`: Use SSL (default: true)
+- `REDIS_TTL_SECONDS`: Cache TTL (default: 1800)
+
+**Local Testing Configuration:**
+- `LOCAL_TEST_CLIENT_ID`: Test user ID for local_psql/local_redis modes
+- `LOCAL_TEST_USERNAME`: Test username for local_psql/local_redis modes
+
+See `.env.example` for complete configuration template.

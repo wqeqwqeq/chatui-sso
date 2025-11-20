@@ -12,8 +12,8 @@ COPY pyproject.toml .
 RUN uv sync
 
 # Copy Flask application files
-COPY flask_app.py chat_history_manager.py ./
-COPY static/ ./static/
+COPY flask_app.py ./
+COPY app/ ./app/
 COPY .env .
 
 # Expose port (documentation only - actual port set via WEBSITES_PORT)

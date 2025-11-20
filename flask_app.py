@@ -12,7 +12,7 @@ from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from dotenv import load_dotenv
 
-from chat_history_manager import ChatHistoryManager
+from app.storage import ChatHistoryManager
 
 # Load environment variables from .env file
 load_dotenv()
@@ -20,7 +20,7 @@ load_dotenv()
 # ----------------------------------------------------------------------------
 # Flask App Configuration
 # ----------------------------------------------------------------------------
-app = Flask(__name__, static_folder='static')
+app = Flask(__name__, static_folder='app/static')
 CORS(app)
 
 DEFAULT_MODEL = "gpt-4o-mini"
@@ -158,7 +158,7 @@ def models_list() -> List[str]:
 @app.route('/')
 def index():
     """Serve the main frontend HTML page."""
-    return send_from_directory('static', 'index.html')
+    return send_from_directory('app/static', 'index.html')
 
 
 # ----------------------------------------------------------------------------
