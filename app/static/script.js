@@ -95,6 +95,24 @@ function closeAllDropdowns() {
     openDropdown = null;
 }
 
+// ============================================================
+// Navigation Item Active State
+// ============================================================
+function setActiveNavItem(itemId) {
+    // Remove active class from all nav items
+    document.querySelectorAll('.nav-item').forEach(item => {
+        item.classList.remove('active');
+    });
+
+    // Add active class to specified item
+    if (itemId) {
+        const item = document.getElementById(itemId);
+        if (item) {
+            item.classList.add('active');
+        }
+    }
+}
+
 // Close dropdowns when clicking outside
 document.addEventListener('click', (e) => {
     if (!e.target.closest('.menu-wrapper') && !e.target.closest('.model-selector-container')) {
@@ -200,6 +218,10 @@ function renderConversationsList() {
 function renderWelcomeScreen() {
     const chatCanvas = document.getElementById('chat-canvas');
     chatCanvas.className = 'chat-canvas welcome';
+
+    // Clear nav item active state
+    setActiveNavItem(null);
+
     const firstName = userInfo.user_name.split(' ')[0];
     chatCanvas.innerHTML = `
         <div class="chat-content-wrapper" style="align-items: center; justify-content: center;">
@@ -230,6 +252,10 @@ function renderWelcomeScreen() {
 function renderConversation(convo) {
     const chatCanvas = document.getElementById('chat-canvas');
     chatCanvas.className = 'chat-canvas';
+
+    // Clear nav item active state
+    setActiveNavItem(null);
+
     const messagesHtml = convo.messages.map(msg => `
         <div class="message ${msg.role}">
             <div class="message-role">${msg.role === 'user' ? 'You' : 'Assistant'}</div>
@@ -272,6 +298,9 @@ function renderVideoGallery(videos) {
     const canvas = document.getElementById('chat-canvas');
     canvas.className = 'chat-canvas video-gallery';
 
+    // Highlight video recording button in sidebar
+    setActiveNavItem('video-recording-btn');
+
     if (videos.length === 0) {
         canvas.innerHTML = `
             <div class="empty-state">
@@ -302,16 +331,26 @@ function renderVideoGallery(videos) {
                     </div>
                 `).join('')}
             </div>
-            <div class="input-container decorative">
-                <textarea placeholder="Future: search videos or add notes..." disabled></textarea>
-                <button class="send-btn" disabled>
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
-                    </svg>
-                </button>
+            <div class="input-wrapper">
+                <div class="input-box">
+                    <button class="icon-btn">
+                        <svg class="icon" viewBox="0 0 24 24">
+                            <line x1="12" y1="5" x2="12" y2="19"></line>
+                            <line x1="5" y1="12" x2="19" y2="12"></line>
+                        </svg>
+                    </button>
+                    <input type="text" class="input-text" placeholder="Ask anything" id="gallery-message-input">
+                    <button class="icon-btn" id="gallery-send-btn">
+                        <svg class="icon" style="fill:#999; stroke:none;" viewBox="0 0 24 24">
+                            <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"></path>
+                        </svg>
+                    </button>
+                </div>
             </div>
         </div>
     `;
+
+    attachGalleryInputHandlers();
 }
 
 function selectVideo(videoUrl, title) {
@@ -324,6 +363,9 @@ function selectVideo(videoUrl, title) {
 function renderVideoPlayer() {
     const canvas = document.getElementById('chat-canvas');
     canvas.className = 'chat-canvas video-player';
+
+    // Highlight video recording button in sidebar
+    setActiveNavItem('video-recording-btn');
 
     canvas.innerHTML = `
         <div class="video-player-view">
@@ -341,21 +383,140 @@ function renderVideoPlayer() {
                     Your browser does not support the video tag.
                 </video>
             </div>
-            <div class="input-container">
-                <textarea placeholder="Chat about this video (coming soon)..." disabled></textarea>
-                <button class="send-btn" disabled>
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
-                    </svg>
-                </button>
+            <div class="input-wrapper">
+                <div class="input-box">
+                    <button class="icon-btn">
+                        <svg class="icon" viewBox="0 0 24 24">
+                            <line x1="12" y1="5" x2="12" y2="19"></line>
+                            <line x1="5" y1="12" x2="19" y2="12"></line>
+                        </svg>
+                    </button>
+                    <input type="text" class="input-text" placeholder="Ask about this video…" id="video-message-input">
+                    <button class="icon-btn" id="video-send-btn">
+                        <svg class="icon" style="fill:#999; stroke:none;" viewBox="0 0 24 24">
+                            <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"></path>
+                        </svg>
+                    </button>
+                </div>
             </div>
         </div>
     `;
+
+    attachVideoInputHandlers();
 }
 
 async function backToGallery() {
     const videos = await fetchVideos();
     renderVideoGallery(videos);
+}
+
+async function handleVideoMessage() {
+    const input = document.getElementById('video-message-input');
+    const message = input.value.trim();
+
+    if (!message) return;
+
+    // Create message with video context
+    const messageWithContext = `${message}\n\nadd ${currentVideoTitle} as context`;
+
+    input.value = '';
+    input.disabled = true;
+
+    try {
+        // Create new conversation
+        const newConvo = await createConversation();
+        currentConversationId = newConvo.id;
+
+        // Send message with video context
+        await sendMessage(currentConversationId, messageWithContext);
+
+        // Switch back to chat view
+        currentView = 'chat';
+
+        // Refresh conversations list
+        await fetchConversations();
+        renderConversationsList();
+
+        // Load and display the new conversation
+        const convo = await fetchConversation(currentConversationId);
+        renderConversation(convo);
+    } catch (error) {
+        console.error('Error sending video message:', error);
+        alert('Failed to send message. Please try again.');
+    } finally {
+        input.disabled = false;
+    }
+}
+
+function attachVideoInputHandlers() {
+    const input = document.getElementById('video-message-input');
+    const sendBtn = document.getElementById('video-send-btn');
+
+    if (sendBtn) {
+        sendBtn.addEventListener('click', handleVideoMessage);
+    }
+
+    if (input) {
+        input.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleVideoMessage();
+            }
+        });
+    }
+}
+
+async function handleGalleryMessage() {
+    const input = document.getElementById('gallery-message-input');
+    const message = input.value.trim();
+
+    if (!message) return;
+
+    input.value = '';
+    input.disabled = true;
+
+    try {
+        // Create new conversation (just like normal chat)
+        const newConvo = await createConversation();
+        currentConversationId = newConvo.id;
+
+        // Send message without video context
+        await sendMessage(currentConversationId, message);
+
+        // Switch back to chat view
+        currentView = 'chat';
+
+        // Refresh conversations list
+        await fetchConversations();
+        renderConversationsList();
+
+        // Load and display the new conversation
+        const convo = await fetchConversation(currentConversationId);
+        renderConversation(convo);
+    } catch (error) {
+        console.error('Error sending gallery message:', error);
+        alert('Failed to send message. Please try again.');
+    } finally {
+        input.disabled = false;
+    }
+}
+
+function attachGalleryInputHandlers() {
+    const input = document.getElementById('gallery-message-input');
+    const sendBtn = document.getElementById('gallery-send-btn');
+
+    if (sendBtn) {
+        sendBtn.addEventListener('click', handleGalleryMessage);
+    }
+
+    if (input) {
+        input.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleGalleryMessage();
+            }
+        });
+    }
 }
 
 function renderModelSelector() {

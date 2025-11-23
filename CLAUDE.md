@@ -102,14 +102,14 @@ The application follows a REST API architecture with a clear separation between 
   - SSO integration via Azure Easy Auth headers (`X-MS-CLIENT-PRINCIPAL-NAME`, `X-MS-CLIENT-PRINCIPAL-ID`)
   - LLM integration stub (`call_llm_stub` at flask_app.py:133)
 
-- **chat_history_manager.py**: Multi-backend persistence layer
-  - Supports three storage modes: local JSON, PostgreSQL, Redis (write-through cache)
-  - `PostgreSQLBackend`: Two-table schema (conversations + messages)
-  - `RedisBackend`: Write-through caching with configurable TTL
-  - `LocalBackend`: JSON file storage in `.chat_history/` directory
+- **app/storage/**: Multi-backend persistence layer
+  - `manager.py`: Central ChatHistoryManager orchestrating storage backends
+  - `postgresql.py`: Two-table schema (conversations + messages)
+  - `redis.py`: Write-through caching with configurable TTL
+  - `local.py`: JSON file storage in `.chat_history/` directory
   - User-scoped conversation storage (user_id parameter)
 
-- **static/**: Frontend files
+- **app/static/**: Frontend files
   - `index.html`: Main chat UI page
   - `script.js`: Frontend logic (REST API client, state management)
   - `styles.css`: UI styling
@@ -136,7 +136,7 @@ The `CHAT_HISTORY_MODE` environment variable controls the storage backend:
 - In `postgres` and `redis` modes, user info is extracted from Azure Easy Auth headers
 - In `local` mode, uses a fallback local user ID
 
-User info is retrieved via `get_user_info()` (flask_app.py:83) on every API request.
+User info is retrieved via `get_user_info()` (flask_app.py:96) on every API request.
 
 #### Chat History Persistence
 
@@ -156,9 +156,9 @@ Conversations auto-save on every message exchange and title updates.
 
 #### Model Integration
 
-Currently uses a stub LLM (`call_llm_stub` in flask_app.py:133) that echoes user input. Replace this with actual model API calls (e.g., Azure OpenAI, OpenAI API, local LLM endpoint).
+Currently uses a stub LLM (`call_llm_stub` in flask_app.py:146) that echoes user input. Replace this with actual model API calls (e.g., Azure OpenAI, OpenAI API, local LLM endpoint).
 
-Available models configured in `models_list()` (flask_app.py:144):
+Available models configured in `models_list()` (flask_app.py:157):
 - gpt-4o-mini (default)
 - gpt-4o
 - gpt-4.1
@@ -199,7 +199,7 @@ Authentication is controlled by the `isSbx` variable which checks if the resourc
 
 ### Modifying the LLM Backend
 
-Replace `call_llm_stub()` in flask_app.py:133 with actual API calls. The function receives:
+Replace `call_llm_stub()` in flask_app.py:146 with actual API calls. The function receives:
 - `model`: Selected model name
 - `messages`: List of message dicts with "role" and "content" fields (OpenAI-compatible format)
 
@@ -207,7 +207,7 @@ Return the assistant's response as a string.
 
 ### Adding New Models
 
-Edit `models_list()` in flask_app.py:144 to add/remove model options in the dropdown.
+Edit `models_list()` in flask_app.py:157 to add/remove model options in the dropdown.
 
 ### Chat History Storage Mode
 
@@ -230,13 +230,13 @@ REDIS_HOST=your-prefix-redis.redis.cache.windows.net
 
 The application runs in a Docker container on Azure App Service. The Dockerfile:
 - Uses Python 3.12 slim base image
-- Installs dependencies from `pyproject.toml`
+- Installs dependencies from `pyproject.toml` using uv
 - Runs Gunicorn on port 8000 (not Flask's default 5000)
 - Binds to `0.0.0.0:8000` to match Azure Web App expectations
 
 Startup command configured in App Service:
 ```bash
-gunicorn -w 4 -b 0.0.0.0:8000 flask_app:app
+uv run gunicorn -w 4 -b 0.0.0.0:8000 flask_app:app
 ```
 
 ### Database Initialization
