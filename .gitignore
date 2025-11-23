@@ -19,3 +19,4 @@ requirements.txt
 # Deployment artifacts
 app_bundle.zip
 app_bundle/
+video

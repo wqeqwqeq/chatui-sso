@@ -5,12 +5,15 @@ Supports persistent chat history via PostgreSQL/Redis/Local storage.
 """
 import os
 import uuid
+import logging
 from datetime import datetime, timezone
 from typing import Dict, List
 
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from dotenv import load_dotenv
+from azure.identity import DefaultAzureCredential, AzureCliCredential
+from azure.storage.blob import BlobServiceClient
 
 from app.storage import ChatHistoryManager
 
@@ -24,6 +27,16 @@ app = Flask(__name__, static_folder='app/static')
 CORS(app)
 
 DEFAULT_MODEL = "gpt-4o-mini"
+
+# Configure logging
+logger = logging.getLogger(__name__)
+
+# ----------------------------------------------------------------------------
+# Azure Storage Configuration
+# ----------------------------------------------------------------------------
+RESOURCE_PREFIX = os.getenv('RESOURCE_PREFIX', 'stanley-dev-ui')
+STORAGE_ACCOUNT_NAME = f"{RESOURCE_PREFIX.replace('-', '')}stg"
+CONTAINER_NAME = 'standup-recordings'
 
 # ----------------------------------------------------------------------------
 # Initialize Chat History Manager
@@ -336,6 +349,51 @@ def api_send_message(conversation_id):
         'assistant_message': convo['messages'][-1],
         'title': convo['title']
     })
+
+
+@app.route('/api/videos')
+def api_list_videos():
+    """List all videos in the standup-recordings container."""
+    try:
+        # Use appropriate credential based on environment
+        if CHAT_HISTORY_MODE in ['local_redis', 'local_psql']:
+            # Local development: Use Azure CLI credentials explicitly
+            credential = AzureCliCredential()
+            logger.info("Using Azure CLI credentials for local development")
+        else:
+            # Production: Use Managed Identity via DefaultAzureCredential
+            credential = DefaultAzureCredential()
+            logger.info("Using DefaultAzureCredential (Managed Identity) for production")
+
+        account_url = f"https://{STORAGE_ACCOUNT_NAME}.blob.core.windows.net"
+
+        # Create blob service client
+        blob_service_client = BlobServiceClient(account_url, credential=credential)
+        container_client = blob_service_client.get_container_client(CONTAINER_NAME)
+
+        # List all .mp4 blobs
+        videos = []
+        for blob in container_client.list_blobs():
+            if blob.name.endswith('.mp4'):
+                # Extract title from filename (e.g., "2025-11-21-standup.mp4" -> "2025-11-21 Standup")
+                title = blob.name.replace('.mp4', '').replace('-standup', ' Standup')
+
+                videos.append({
+                    'filename': blob.name,
+                    'title': title,
+                    'blob_url': f"{account_url}/{CONTAINER_NAME}/{blob.name}",
+                    'last_modified': blob.last_modified.isoformat() if blob.last_modified else None,
+                    'size_mb': round(blob.size / (1024 * 1024), 2) if blob.size else 0
+                })
+
+        # Sort by filename (most recent first)
+        videos.sort(key=lambda x: x['filename'], reverse=True)
+
+        return jsonify({'videos': videos}), 200
+
+    except Exception as e:
+        logger.error(f"Error listing videos: {str(e)}")
+        return jsonify({'error': 'Failed to fetch videos', 'details': str(e)}), 500
 
 
 # ----------------------------------------------------------------------------

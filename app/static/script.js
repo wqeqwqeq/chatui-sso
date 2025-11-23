@@ -7,6 +7,11 @@ let selectedModel = 'gpt-4o-mini';
 let userInfo = null;
 let openDropdown = null;  // Track which dropdown is open
 
+// Video state management
+let currentView = 'chat';  // 'chat', 'video-gallery', 'video-player'
+let currentVideoUrl = null;
+let currentVideoTitle = null;
+
 // ============================================================
 // API Client Functions
 // ============================================================
@@ -64,6 +69,17 @@ async function sendMessage(id, message) {
 async function fetchModels() {
     const res = await fetch(`${API_BASE}/api/models`);
     return res.json();
+}
+
+async function fetchVideos() {
+    try {
+        const res = await fetch(`${API_BASE}/api/videos`);
+        const data = await res.json();
+        return data.videos || [];
+    } catch (error) {
+        console.error('Error fetching videos:', error);
+        return [];
+    }
 }
 
 // ============================================================
@@ -249,6 +265,97 @@ function renderConversation(convo) {
     setTimeout(() => {
         chatCanvas.scrollTop = chatCanvas.scrollHeight;
     }, 0);
+}
+
+function renderVideoGallery(videos) {
+    currentView = 'video-gallery';
+    const canvas = document.getElementById('chat-canvas');
+    canvas.className = 'chat-canvas video-gallery';
+
+    if (videos.length === 0) {
+        canvas.innerHTML = `
+            <div class="empty-state">
+                <p>No videos found</p>
+                <p class="subtitle">Upload videos to the standup-recordings container</p>
+            </div>
+        `;
+        return;
+    }
+
+    canvas.innerHTML = `
+        <div class="video-gallery-view">
+            <div class="video-grid">
+                ${videos.map(video => `
+                    <div class="video-card" onclick="selectVideo('${escapeHtml(video.blob_url)}', '${escapeHtml(video.title)}')">
+                        <div class="video-thumbnail">
+                            <video src="${escapeHtml(video.blob_url)}" preload="metadata"></video>
+                            <div class="play-overlay">
+                                <svg class="play-icon" viewBox="0 0 24 24" fill="white">
+                                    <path d="M8 5v14l11-7z"/>
+                                </svg>
+                            </div>
+                        </div>
+                        <div class="video-info">
+                            <h3 class="video-title">${escapeHtml(video.title)}</h3>
+                            <p class="video-meta">${video.size_mb} MB</p>
+                        </div>
+                    </div>
+                `).join('')}
+            </div>
+            <div class="input-container decorative">
+                <textarea placeholder="Future: search videos or add notes..." disabled></textarea>
+                <button class="send-btn" disabled>
+                    <svg viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+function selectVideo(videoUrl, title) {
+    currentView = 'video-player';
+    currentVideoUrl = videoUrl;
+    currentVideoTitle = title;
+    renderVideoPlayer();
+}
+
+function renderVideoPlayer() {
+    const canvas = document.getElementById('chat-canvas');
+    canvas.className = 'chat-canvas video-player';
+
+    canvas.innerHTML = `
+        <div class="video-player-view">
+            <div class="video-header">
+                <button class="back-btn" onclick="backToGallery()">
+                    <svg viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
+                    </svg>
+                    Back to Videos
+                </button>
+                <h2 class="video-title">${escapeHtml(currentVideoTitle)}</h2>
+            </div>
+            <div class="video-container">
+                <video src="${escapeHtml(currentVideoUrl)}" controls autoplay controlsList="nodownload">
+                    Your browser does not support the video tag.
+                </video>
+            </div>
+            <div class="input-container">
+                <textarea placeholder="Chat about this video (coming soon)..." disabled></textarea>
+                <button class="send-btn" disabled>
+                    <svg viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+async function backToGallery() {
+    const videos = await fetchVideos();
+    renderVideoGallery(videos);
 }
 
 function renderModelSelector() {
@@ -561,8 +668,9 @@ async function init() {
         alert('Search chats feature coming soon!');
     });
 
-    document.getElementById('video-recording-btn').addEventListener('click', () => {
-        alert('Video recording feature coming soon!');
+    document.getElementById('video-recording-btn').addEventListener('click', async () => {
+        const videos = await fetchVideos();
+        renderVideoGallery(videos);
     });
 }
 

@@ -170,6 +170,11 @@ resource virtualNetwork 'Microsoft.Network/virtualNetworks@2023-11-01' = {
           natGateway: {
             id: natGateway.id
           }
+          serviceEndpoints: [
+            {
+              service: 'Microsoft.Storage'
+            }
+          ]
         }
       }
     ]
@@ -240,6 +245,11 @@ resource appService 'Microsoft.Web/sites@2022-09-01' = {
         {
           name: 'WEBSITES_PORT'
           value: '8000'
+        }
+        // Resource prefix for deriving storage account name
+        {
+          name: 'RESOURCE_PREFIX'
+          value: resourcePrefix
         }
       ]
       ipSecurityRestrictionsDefaultAction: 'Allow'
@@ -431,6 +441,58 @@ resource redisCache 'Microsoft.Cache/redis@2023-08-01' = {
     redisConfiguration: {
       'maxmemory-policy': 'allkeys-lru'  // Evict least recently used
     }
+  }
+}
+
+// ======================== Azure Storage Account ========================
+resource storageAccount 'Microsoft.Storage/storageAccounts@2023-01-01' = {
+  name: '${resourcePrefixShort}stg'  // e.g., stanleydevuistg (no hyphens)
+  location: location
+  sku: {
+    name: 'Standard_LRS'
+  }
+  kind: 'StorageV2'
+  properties: {
+    publicNetworkAccess: 'Enabled'  // Required for anonymous blob read
+    networkAcls: {
+      bypass: 'AzureServices'
+      defaultAction: 'Deny'
+      virtualNetworkRules: [
+        {
+          id: virtualNetwork.properties.subnets[0].id
+          action: 'Allow'
+        }
+      ]
+    }
+    allowBlobPublicAccess: true  // Enable anonymous blob read
+  }
+}
+
+// Blob Service
+resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-01-01' = {
+  parent: storageAccount
+  name: 'default'
+}
+
+// Standup Recordings Container
+resource standupContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
+  parent: blobService
+  name: 'standup-recordings'
+  properties: {
+    publicAccess: 'Blob'  // Anonymous read for individual blobs
+  }
+}
+
+// RBAC: Grant Storage Blob Data Reader role to Managed Identity
+var storageBlobDataReaderRoleId = '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
+
+resource blobDataReaderRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storageAccount.id, userAssignedIdentity.id, 'BlobDataReader')
+  scope: storageAccount
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataReaderRoleId)
+    principalId: userAssignedIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
   }
 }
 
