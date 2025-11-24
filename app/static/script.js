@@ -104,6 +104,11 @@ function setActiveNavItem(itemId) {
         item.classList.remove('active');
     });
 
+    // Remove active class from all chat items
+    document.querySelectorAll('.chat-item').forEach(item => {
+        item.classList.remove('active');
+    });
+
     // Add active class to specified item
     if (itemId) {
         const item = document.getElementById(itemId);
@@ -369,16 +374,14 @@ function renderVideoPlayer() {
 
     canvas.innerHTML = `
         <div class="video-player-view">
-            <div class="video-header">
-                <button class="back-btn" onclick="backToGallery()">
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
-                    </svg>
-                    Back to Videos
-                </button>
-                <h2 class="video-title">${escapeHtml(currentVideoTitle)}</h2>
-            </div>
+            <h2 class="video-title">${escapeHtml(currentVideoTitle)}</h2>
             <div class="video-container">
+                <button class="close-video-btn" onclick="backToGallery()" title="Back to videos">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
                 <video src="${escapeHtml(currentVideoUrl)}" controls autoplay controlsList="nodownload">
                     Your browser does not support the video tag.
                 </video>
@@ -603,6 +606,8 @@ async function handleNewChat() {
     const newConvo = await createConversation();
     currentConversationId = newConvo.id;
     await fetchConversations();
+    // Clear nav item highlighting (chat items are handled in renderConversationsList)
+    setActiveNavItem(null);
     renderConversationsList();
     renderWelcomeScreen();
 }
@@ -626,6 +631,9 @@ async function selectConversation(id) {
         selectedModel = convo.model;
         renderModelSelector();
     }
+
+    // Clear nav item highlighting (chat items are handled in renderConversationsList)
+    setActiveNavItem(null);
 
     if (convo.messages.length === 0) {
         renderWelcomeScreen();
